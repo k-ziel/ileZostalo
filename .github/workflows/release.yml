@@ -1,0 +1,51 @@
+# Push tagu vX.Y buduje lekcje.exe na Windowsie, dokleja go (razem z
+# lekcje.pyw) do release'a o tym tagu i publikuje go. Opis release'a można
+# przygotować wcześniej jako szkic (draft) – inaczej powstanie automatyczny.
+name: Release .exe
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install pyinstaller pystray pillow
+
+      - name: Test – skrypt startuje na Windowsie
+        shell: pwsh
+        run: |
+          $p = Start-Process python -ArgumentList lekcje.pyw -PassThru -RedirectStandardError err.txt
+          Start-Sleep 10
+          if ($p.HasExited) { Get-Content err.txt; throw "lekcje.pyw padł (kod $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+
+      # pystray wybiera backend dynamicznie, PyInstaller sam go nie znajdzie
+      - run: pyinstaller --onefile --windowed --name lekcje --hidden-import pystray._win32 lekcje.pyw
+
+      - name: Test – exe zawiera backend zasobnika i startuje
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Quiet -Path build\lekcje\PYZ-00.toc -Pattern "pystray._win32")) { throw "brak pystray._win32 w exe" }
+          $p = Start-Process dist\lekcje.exe -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { throw "lekcje.exe zakończył się (kod $($p.ExitCode))" }
+          Stop-Process -Name lekcje -Force
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/lekcje.exe lekcje.pyw --clobber
+          gh release edit "$TAG" --draft=false --latest
