@@ -3,7 +3,9 @@ import importlib.util
 import json
 import os
 import queue
+import shutil
 import sys
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import colorchooser
@@ -34,14 +36,18 @@ LINUX_ALPHA = 0.55  # Linux: "przezroczyste tło" = półprzezroczyste całe okn
 
 
 def x11_shape_available():
-    """Linux: click-through działa przez rozszerzenie XShape (python-xlib)."""
+    """Linux: click-through działa przez rozszerzenie XShape (python-xlib).
+    Wymaga też działającego zasobnika – bez niego nie da się go wyłączyć."""
     try:
-        from Xlib import display
+        from Xlib import X, display
         from Xlib.ext import shape  # noqa: F401
 
         d = display.Display()
         try:
-            return bool(d.has_extension("SHAPE"))
+            # shortcut: zasobnik wykrywany po _NET_SYSTEM_TRAY_S0 (KDE, Xfce,
+            # Cinnamon, MATE, GNOME z AppIndicator); czysty GNOME go nie ma
+            tray = d.get_selection_owner(d.intern_atom("_NET_SYSTEM_TRAY_S0"))
+            return bool(d.has_extension("SHAPE")) and tray != X.NONE
         finally:
             d.close()
     except Exception:
@@ -289,6 +295,10 @@ def apply_style():
     refresh_text()
     render()
     refresh_tooltip()
+    if tray_icon is not None:
+        # akcje z zasobnika idą przez kolejkę, więc pystray odświeża menu
+        # zanim zmiana się wykona – ptaszki były o krok do tyłu
+        tray_icon.update_menu()
 
 
 def update_timer():
@@ -304,7 +314,7 @@ def update_timer():
 
 
 # ---------------------------------------------------------------------------
-# Click-through (Windows)
+# Click-through (Windows, Linux X11)
 # ---------------------------------------------------------------------------
 def _set_click_through_x11(enabled):
     try:
@@ -734,20 +744,14 @@ def start_tray():
                 tray_icon._message_handlers[_w32.WM_NOTIFY] = on_notify
             except Exception as e:
                 print("Prawy klik w zasobniku: używam natywnego menu:", e)
-        tray_icon.run_detached()
+            tray_icon.run_detached()
+        else:
+            # Linux (GTK/AppIndicator): run_detached nie uruchamia pętli GLib,
+            # więc ikona w ogóle się nie pojawiała
+            threading.Thread(target=tray_icon.run, daemon=True).start()
     except Exception as e:
         print("Nie udało się uruchomić ikony w zasobniku:", e)
         tray_icon = None
-
-
-if TRAY_AVAILABLE:
-    start_tray()
-else:
-    print("Brak pystray/pillow – ikona w zasobniku wyłączona "
-          "(pip install pystray pillow).")
-if TRAY_AVAILABLE and not IS_WIN and not CLICK_THROUGH_AVAILABLE:
-    print("Click-through wyłączony – potrzebny X11 i python-xlib "
-          "(pip install python-xlib).")
 
 
 # ---------------------------------------------------------------------------
@@ -764,12 +768,19 @@ def show_missing_packages_dialog():
             ("Wklej w CMD lub PowerShellu:", f"python -m pip install {pkgs}"),
             ("Jeśli powyższe nie działa:", f"py -m pip install {pkgs}"),
         ]
-    else:
+    elif shutil.which("apt"):
         apt = " ".join(APT_NAMES[p] for p in MISSING_PACKAGES)
         commands = [
             ("Wklej w terminalu:", f"python3 -m pip install {pkgs}"),
             ("Debian/Ubuntu – gdy pip zgłasza „externally-managed-environment”:",
              f"sudo apt install {apt}"),
+        ]
+    else:
+        # Arch, Fedora itd.: pystray nie ma w oficjalnych repo (Arch – tylko AUR)
+        commands = [
+            ("Wklej w terminalu:", f"python3 -m pip install {pkgs}"),
+            ("Gdy pip zgłasza „externally-managed-environment”:",
+             f"python3 -m pip install --user --break-system-packages {pkgs}"),
         ]
 
     dlg = tk.Toplevel(root)
@@ -849,6 +860,16 @@ def show_missing_packages_dialog():
 # Start
 # ---------------------------------------------------------------------------
 show_missing_packages_dialog()
+# zasobnik dopiero po oknie z pakietami – inaczej "Zamknij program" w tym
+# oknie zostawiał działający wątek ikony
+if TRAY_AVAILABLE:
+    start_tray()
+else:
+    print("Brak pystray/pillow – ikona w zasobniku wyłączona "
+          "(pip install pystray pillow).")
+if TRAY_AVAILABLE and not IS_WIN and not CLICK_THROUGH_AVAILABLE:
+    print("Click-through wyłączony – potrzebny X11, python-xlib "
+          "i zasobnik systemowy.")
 apply_style()
 
 # Pozycja startowa: ostatnia zapisana, a jeśli jej brak (lub jest poza
